@@ -1,0 +1,22 @@
+const express=require('express');const http=require('http');const {Server}=require('socket.io');const path=require('path');const crypto=require('crypto');
+const app=express(),server=http.createServer(app),io=new Server(server);app.use(express.static(path.join(__dirname,'public')));
+const qs=[
+['ما المقصود بالمواطنة؟',['التمتع بالحقوق وأداء الواجبات والانتماء للوطن','العيش في مدينة كبيرة','السفر إلى دول مختلفة','الحصول على الخدمات فقط'],0],
+['أي مما يلي مظهر للمواطنة الفاعلة؟',['إهمال الممتلكات العامة','المشاركة في الأعمال التطوعية','مخالفة الأنظمة','نشر الشائعات'],1],
+['المحافظة على المقاعد المدرسية تعبر عن:',['احترام الممتلكات العامة','المصلحة الشخصية فقط','تجنب التعاون','حرية إتلاف الأشياء'],0],
+['عندما تختلف مع زميلك في الرأي، فإن التصرف الصحيح:',['السخرية منه','منعه من الكلام','احترام رأيه والحوار معه','مقاطعته'],2],
+['أي مما يلي واجب على المواطن؟',['الحصول على التعليم','تلقي الرعاية الصحية','احترام القوانين','الاستفادة من المرافق'],2],
+['كيف تمارس المواطنة الرقمية؟',['نشر الأخبار دون تحقق','التحقق من المعلومات قبل مشاركتها','مشاركة كلمات المرور','الإساءة للآخرين'],1],
+['إلقاء النفايات في سلة المهملات يدل على:',['المحافظة على البيئة','عدم الاهتمام','تجنب المسؤولية','إهدار الموارد'],0],
+['أي سلوك يعبر عن الانتماء للوطن؟',['الإضرار بالمرافق','الاعتزاز بالوطن وخدمته','رفض التعاون','إهمال الواجبات'],1],
+['ما العلاقة بين الحقوق والواجبات؟',['الحقوق تلغي الواجبات','الواجبات تخص الآخرين','تتكامل الحقوق والواجبات','لا علاقة بينهما'],2],
+['إذا شاهدت زميلًا يتلف ممتلكات المدرسة، فالأفضل:',['تشجيعه','تجاهله','مشاركته','نصحه وإبلاغ المسؤول عند الحاجة'],3]
+];
+let rooms=new Map();function code(){let s;do{s=crypto.randomInt(100000,1000000).toString()}while(rooms.has(s));return s}function leaders(r){return [...r.players.values()].sort((a,b)=>b.score-a.score||a.joined-b.joined).map(p=>({name:p.name,score:p.score,connected:p.connected}))}function state(r){io.to(r.code).emit('state',{phase:r.phase,index:r.index,total:qs.length,players:leaders(r),count:r.players.size,answered:r.answers.size,question:r.phase==='question'?{text:qs[r.index][0],options:qs[r.index][1]}:null,correct:r.phase==='reveal'?qs[r.index][2]:null})}function clean(){for(const [k,r] of rooms)if(Date.now()-r.updated>6*3600000)rooms.delete(k)}setInterval(clean,600000).unref();
+io.on('connection',s=>{s.on('create',(_,cb)=>{let c=code(),token=crypto.randomBytes(24).toString('hex');let r={code:c,token,host:s.id,phase:'lobby',index:-1,players:new Map(),answers:new Set(),updated:Date.now()};rooms.set(c,r);s.join(c);s.data={code:c,host:true};cb({ok:true,code:c,token});state(r)});
+s.on('hostJoin',({code,token},cb)=>{let r=rooms.get(String(code));if(!r||r.token!==token)return cb({error:'رمز الإدارة غير صحيح'});r.host=s.id;r.updated=Date.now();s.join(r.code);s.data={code:r.code,host:true};cb({ok:true});state(r)});
+s.on('join',({code,name,id},cb)=>{let r=rooms.get(String(code));name=String(name||'').trim().slice(0,25);if(!r||!name)return cb({error:'تحقق من رمز الغرفة والاسم'});if(r.phase==='done')return cb({error:'انتهت هذه الجولة'});if(r.players.size>=100&&!r.players.has(id))return cb({error:'الغرفة ممتلئة'});let p=id&&r.players.get(id);if(!p){id=crypto.randomBytes(16).toString('hex');p={name,score:0,joined:Date.now(),connected:true,socket:s.id};r.players.set(id,p)}else{p.socket=s.id;p.connected=true}r.updated=Date.now();s.join(r.code);s.data={code:r.code,id};cb({ok:true,id});state(r)});
+s.on('answer',({choice},cb)=>{let r=rooms.get(s.data?.code),id=s.data?.id;if(!r||r.phase!=='question'||!r.players.has(id)||r.players.get(id).socket!==s.id||r.answers.has(id))return cb({error:'الإجابة غير متاحة'});if(!Number.isInteger(choice)||choice<0||choice>3)return cb({error:'اختيار غير صالح'});r.answers.add(id);if(choice===qs[r.index][2])r.players.get(id).score+=100;r.updated=Date.now();cb({ok:true});state(r)});
+s.on('advance',(_,cb)=>{let r=rooms.get(s.data?.code);if(!r||r.host!==s.id)return cb({error:'للمعلم فقط'});if(r.phase==='lobby'||r.phase==='reveal'){r.index++;r.phase=r.index>=qs.length?'done':'question';r.answers.clear()}else if(r.phase==='question')r.phase='reveal';else return cb({error:'انتهت اللعبة'});r.updated=Date.now();cb({ok:true});state(r)});
+s.on('disconnect',()=>{let r=rooms.get(s.data?.code);if(!r)return;let p=r.players.get(s.data?.id);if(p&&p.socket===s.id)p.connected=false;state(r)})});
+server.listen(process.env.PORT||3000,()=>console.log('Game ready on port '+(process.env.PORT||3000)));
